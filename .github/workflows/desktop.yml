@@ -1,0 +1,70 @@
+# Baut die Windows-Version des Spiels (desktop/, Electron) und prüft, dass sie unter Windows startet.
+# Ergebnis: zwei Downloads am Workflow-Lauf (Actions › Lauf › Artifacts) – portable .exe und Setup.exe.
+name: Desktop-Version (Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'desktop/**'
+      - 'play/**'
+      - 'assets/fonts/**'
+      - 'assets/js/config.js'
+      - '.htaccess'
+      - '.github/workflows/desktop.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci --no-fund --no-audit
+      - name: Bauen (portable .exe und Setup.exe)
+        run: npm run build
+
+      # Selbsttest: Spiel laden, Ergebnis als JSON; der Runner hat keine Grafikkarte, daher Software-Rendering erlauben
+      - name: Starttest (Programmordner)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'smoke-app.json'
+          $p = Start-Process -FilePath 'dist\win-unpacked\Aetherfall Dungeons.exe' -ArgumentList "--smoke-test=$out", '--enable-unsafe-swiftshader' -Wait -PassThru
+          if (Test-Path $out) { Get-Content $out }
+          if ($p.ExitCode -ne 0) { throw "Starttest fehlgeschlagen (Exit-Code $($p.ExitCode))" }
+      - name: Starttest (portable .exe)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'smoke-portable.json'
+          $exe = Get-ChildItem dist -Filter '*-portable.exe' | Select-Object -First 1
+          Start-Process -FilePath $exe.FullName -ArgumentList "--smoke-test=$out", '--enable-unsafe-swiftshader' -Wait
+          if (-not (Test-Path $out)) { throw 'Die portable .exe hat das Spiel nicht gestartet' }
+          Get-Content $out
+          if (-not (Get-Content $out -Raw | ConvertFrom-Json).ok) { throw 'Starttest der portablen .exe fehlgeschlagen' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aetherfall-Dungeons-portable
+          path: desktop/dist/*-portable.exe
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aetherfall-Dungeons-Setup
+          path: desktop/dist/*-Setup.exe
+          if-no-files-found: error
+          retention-days: 30

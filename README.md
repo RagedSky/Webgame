@@ -1,12 +1,13 @@
 # Aetherfall: Dungeons
 
-Ein Action-RPG im Voxel-Look mit offener Welt aus schwebenden Himmelsinseln. Das Repository enthält zwei Teile:
+Ein Action-RPG im Voxel-Look mit offener Welt aus schwebenden Himmelsinseln. Das Repository enthält drei Teile:
 
 - **Website** (Landing Page, online unter https://aetherfallroe.com/dungeons/) im Wurzelverzeichnis des Repositorys: Startseite, Anmeldung/Registrierung (Clerk), Impressum, Datenschutz, AGB,
   Widerruf, Kontakt, 404 – statisches HTML/CSS/JS ohne Build-Schritt, Deutsch und Englisch. Details: [Landing Page](#landing-page-website).
 - **Spiel** in [`play/index.html`](play/index.html) – weiterhin **eine einzige Datei**: HTML, CSS und JavaScript inline; Three.js (r128) und
   supabase-js liegen lokal in `play/vendor/` (Ersatz: CDN), die Pixel-Schriften in `assets/fonts/`. Figuren, Gebäude, Icons, Porträts,
   Logo, Soundeffekte und Musik werden prozedural per Code erzeugt. Das Spiel ist vollständig **zweisprachig (Deutsch / English)**.
+- **Desktop-Version** in [`desktop/`](desktop/) – das Spiel als Windows-.exe (Electron). Details: [Desktop-Version](#desktop-version-windows-exe).
 
 ## Starten
 
@@ -14,6 +15,50 @@ Die Website über **http(s)** ausliefern, z. B. im Repository-Ordner `npx serve 
 `http://localhost:8080/` (Website) bzw. `http://localhost:8080/play/` (Spiel) öffnen (Seiten und Spiel nutzen relative Pfade; nur die
 404-Seite erwartet den Ordner `/dungeons/`). Für Online-Konten (Clerk) ist http(s) Pflicht,
 `file://` geht nicht. Ohne Konfiguration läuft das Spiel im **Gastmodus** mit lokalem Speicher.
+
+## Desktop-Version (Windows-.exe)
+
+Der Ordner [`desktop/`](desktop/) verpackt das Spiel mit [Electron](https://www.electronjs.org/) als Windows-Programm (x64). Das Spiel
+selbst bleibt unverändert – `play/index.html` wird beim Bauen nur kopiert.
+
+- **Zwei Dateien:** `Aetherfall-Dungeons-<Version>-portable.exe` (eine Datei, Doppelklick, keine Installation; entpackt sich bei jedem
+  Start in den Temp-Ordner, währenddessen erscheint ein Startbild) und `Aetherfall-Dungeons-<Version>-Setup.exe` (Installation mit
+  Startmenü-Eintrag und Deinstallation, startet schneller). Die Version ist `GAME_VERSION` aus `play/index.html`.
+- **Offline spielbar:** Spiel, Three.js, supabase-js und Schriften liegen in der Anwendung. Ohne Internet läuft der Gastmodus.
+- **Konten, Cloud-Spielstände, Mehrspieler:** Das Fenster zeigt das Spiel unter seiner öffentlichen Adresse (`SITE_URL` + `GAME_PATH`
+  aus `assets/js/config.js`, also `https://aetherfallroe.com/dungeons/play/`). Anfragen an diese Adresse beantwortet die Anwendung aus
+  den mitgelieferten Dateien, alles andere (Clerk, Supabase) geht normal ins Netz. Dadurch gilt dieselbe Herkunft wie im Browser, und
+  der Clerk-Produktionsschlüssel funktioniert ohne Änderung im Clerk-Dashboard. Die Antworten tragen dieselbe
+  Content-Security-Policy wie auf dem Server (aus der `.htaccess` übernommen).
+- **Eigener Speicher:** Einstellungen und Gast-Spielstände liegen unter `%APPDATA%\Aetherfall Dungeons` – getrennt vom Browser. Wer
+  sich anmeldet, hat über die Cloud überall dieselben Spielstände. Eine Deinstallation löscht diesen Ordner nicht.
+- **Fenster:** `F11` oder `Alt+Enter` Vollbild, `F5` neu laden; Größe und Vollbild werden gemerkt. Links zur Website (Impressum,
+  Datenschutz, Kontakt …) öffnen im Standardbrowser.
+- **Nicht signiert:** Ohne Code-Signing-Zertifikat warnt Windows SmartScreen beim ersten Start („Weitere Informationen“ ›
+  „Trotzdem ausführen“).
+- **Aktualisierung:** Die .exe enthält den Stand des Spiels zum Zeitpunkt des Bauens und aktualisiert sich nicht selbst. Nach
+  Änderungen am Spiel neu bauen und neu verteilen.
+
+**Bauen:** automatisch per GitHub Actions ([`.github/workflows/desktop.yml`](.github/workflows/desktop.yml)) bei jeder Änderung an
+`desktop/`, `play/`, den Schriften, `config.js` oder der `.htaccess` – unter Windows, mit Starttest; beide Dateien hängen danach als
+*Artifacts* am Workflow-Lauf (GitHub › *Actions* › Lauf auswählen). Von Hand (Node.js 22):
+
+```bash
+cd desktop
+npm ci
+npm run build        # → desktop/dist/*.exe (Setup nur unter Windows oder mit Wine, portable .exe auch unter Linux/macOS)
+npm start            # Desktop-Version direkt starten, ohne zu bauen
+```
+
+| Datei | Aufgabe |
+|---|---|
+| `desktop/main.js` | Fenster, lokale Auslieferung des Spiels unter der öffentlichen Adresse, Tasten, externe Links, Starttest (`--smoke-test=<Datei>`) |
+| `desktop/scripts/prepare.js` | kopiert `play/` und `assets/fonts/` nach `desktop/game/`, liest Adresse, Version und CSP aus den bestehenden Dateien |
+| `desktop/scripts/build.js` | baut mit electron-builder nach `desktop/dist/` (Symbol: `assets/img/icon-512.png`) |
+| `desktop/build/splash.bmp` | Startbild der portablen .exe (aus `assets/img/og-image.png`) |
+
+Zieht die Website um (`SITE_URL`), übernimmt der nächste Build die neue Adresse automatisch. `desktop/` und `.github/` gehören nicht auf
+den Webspace.
 
 ## Landing Page (Website)
 
@@ -224,8 +269,8 @@ lokale Kopien des Kontos entfernen, abmelden (ohne erneuten Cloud-Abgleich).
 
 1. Hochladen (cPanel › *Dateimanager* oder FTP): `index.html`, `anmelden.html`, `registrieren.html`, `impressum.html`,
    `datenschutz.html`, `agb.html`, `widerruf.html`, `kontakt.html`, `404.html`, `favicon.ico`, `sitemap.xml`, `site.webmanifest`,
-   `.htaccess` sowie die Ordner `assets/` und `play/` nach `public_html/dungeons/`. **Nicht** hochladen: `supabase/`, `README.md`,
-   `.git` (die `.htaccess` sperrt sie zusätzlich). Dateien mit Punkt (`.htaccess`) im Dateimanager über *Einstellungen › Versteckte
+   `.htaccess` sowie die Ordner `assets/` und `play/` nach `public_html/dungeons/`. **Nicht** hochladen: `supabase/`, `desktop/`,
+   `.github/`, `README.md`, `.git` (die `.htaccess` sperrt sie zusätzlich). Dateien mit Punkt (`.htaccess`) im Dateimanager über *Einstellungen › Versteckte
    Dateien anzeigen* sichtbar machen.
 2. **HTTPS** (bei iFastNet bereits aktiv) ist Pflicht für Clerk. Die `.htaccess` leitet auf HTTPS um und setzt HSTS ohne
    `includeSubDomains` – HSTS gilt trotzdem für den ganzen Host `aetherfallroe.com`, also auch für die Hauptseite.

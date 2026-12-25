@@ -17,7 +17,7 @@ Options -Indexes
 
 <IfModule mod_alias.c>
   # Entwicklungsdateien nicht ausliefern, falls sie mit hochgeladen wurden
-  RedirectMatch 404 (?i)^/dungeons/(supabase|\.git)(/|$)
+  RedirectMatch 404 (?i)^/dungeons/(supabase|desktop|\.git|\.github)(/|$)
   RedirectMatch 404 (?i)^/dungeons/README\.md$
 </IfModule>
 
