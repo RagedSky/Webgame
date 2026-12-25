@@ -1,0 +1,19 @@
+{
+  "name": "aetherfall-dungeons-desktop",
+  "productName": "Aetherfall Dungeons",
+  "version": "0.0.0",
+  "description": "Aetherfall: Dungeons – Voxel-Action-RPG (Desktop-Version)",
+  "author": "RagedSky",
+  "homepage": "https://aetherfallroe.com/dungeons/",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "prepare-game": "node scripts/prepare.js",
+    "start": "node scripts/prepare.js && electron .",
+    "build": "node scripts/build.js"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  }
+}

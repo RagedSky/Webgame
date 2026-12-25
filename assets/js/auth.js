@@ -118,6 +118,56 @@
     },
   };
 
+  /* ---------------- Desktop-Version: Anmeldung übergeben ----------------
+     Google lässt die Anmeldung nur im Browser zu, nicht im Fenster der Desktop-Version. Sie öffnet deshalb
+     desktop-anmeldung.html?port=…&state=… im Browser. Nach der Anmeldung (und einem ausdrücklichen Klick) stellt die
+     Edge Function „desktop-login“ ein Einmal-Ticket aus; die Seite reicht es an das Programm auf demselben Rechner weiter
+     (http://127.0.0.1:<Port>). Port und Kennung bleiben nur für diesen Tab gespeichert (sessionStorage), damit sie den
+     Umweg über Google überstehen. Weitergeleitet wird ausschließlich an 127.0.0.1 – nie an eine andere Adresse. */
+  const K_DESKTOP = 'aetherfall_desktop', DESKTOP_PAGE = 'desktop-anmeldung.html', DESKTOP_MINUTES = 15;
+  const Desktop = {
+    busy: false, error: '',
+    valid(r) {
+      return !!r && Number.isInteger(r.port) && r.port >= 1024 && r.port <= 65535 && typeof r.state === 'string' && /^[A-Za-z0-9_-]{20,128}$/.test(r.state)
+        && typeof r.at === 'number' && r.at <= Date.now() && Date.now() - r.at < DESKTOP_MINUTES * 60000;
+    },
+    // Port und Kennung einmal aus der Adresse übernehmen und dort entfernen
+    take() {
+      if (Site.page !== 'desktop') return;
+      let u; try { u = new URL(location.href); } catch (e) { return; }
+      if (!u.searchParams.has('port') && !u.searchParams.has('state')) return;
+      const port = u.searchParams.get('port') || '';
+      const r = { port: /^\d{4,5}$/.test(port) ? +port : 0, state: u.searchParams.get('state') || '', at: Date.now() };
+      if (this.valid(r)) SiteStore.sset(K_DESKTOP, JSON.stringify(r)); else SiteStore.sdel(K_DESKTOP);
+      u.searchParams.delete('port'); u.searchParams.delete('state');
+      try { history.replaceState(history.state, '', u.pathname + u.search + u.hash); } catch (e) { console.warn('[Aetherfall] Adresse nicht bereinigt', e); }
+    },
+    request() { try { const r = JSON.parse(SiteStore.sget(K_DESKTOP) || 'null'); return this.valid(r) ? r : null; } catch (e) { return null; } },
+    async handover() {
+      const req = this.request();
+      if (this.busy) return;
+      if (!req) { SiteAuth.render(); return; }
+      this.busy = true; this.error = ''; SiteAuth.render();
+      try {
+        if (!Consent.configured()) throw new Error('Supabase nicht eingerichtet');
+        const tok = SiteAuth.clerk && SiteAuth.clerk.session ? await SiteAuth.clerk.session.getToken() : null;
+        if (!tok) throw new Error('no-session');
+        const url = String(C.SUPABASE_URL).replace(/\/+$/, '') + '/functions/v1/' + (C.DESKTOP_LOGIN_FUNCTION || 'desktop-login');
+        const res = await timeout(fetch(url, { method: 'POST', headers: { apikey: C.SUPABASE_KEY, Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'DESKTOP' }) }), 20000, 'desktop-login');
+        let data = null; try { data = await res.json(); } catch (e) { /* kein JSON */ }
+        const ticket = data && typeof data.ticket === 'string' ? data.ticket : '';
+        if (!res.ok || !/^[^\s]{16,4096}$/.test(ticket)) throw new Error('desktop-login ' + res.status + ' ' + ((data && data.error) || ''));
+        SiteStore.sdel(K_DESKTOP);
+        location.assign('http://127.0.0.1:' + req.port + '/?state=' + encodeURIComponent(req.state) + '&ticket=' + encodeURIComponent(ticket) + '&lang=' + encodeURIComponent(I18N.lang));
+      } catch (e) {
+        console.error('[Aetherfall] Anmeldung nicht an die Desktop-Version übergeben:', e);
+        this.busy = false; this.error = 'desktop.fail'; SiteAuth.render();
+      }
+    },
+  };
+  // Ziel nach Anmeldung/Registrierung: läuft in diesem Tab eine Übergabe an die Desktop-Version, zurück auf deren Seite
+  const afterAuth = () => pageUrl(Desktop.request() ? DESKTOP_PAGE : 'index.html');
+
   /* ---------------- Clerk ---------------- */
   const SiteAuth = {
     state: 'idle', clerk: null, user: null, loadP: null, mounted: {}, ubNode: null,
@@ -130,7 +180,7 @@
     scriptUrl() { const v = String(C.CLERK_JS_VERSION || '5').replace(/[^0-9.]/g, '') || '5'; return `https://${this.fapi()}/npm/@clerk/clerk-js@${v}/dist/clerk.browser.js`; },
     // Hinweis auf eine bestehende Sitzung: Clerk setzt __client_uat (ggf. mit Endung) auf einen Zeitstempel ≠ 0
     hint() { try { return /(?:^|;\s*)__client_uat(?:_[^=;]*)?=(?!0(?:;|$))[^;]+/.test(document.cookie); } catch (e) { return false; } },
-    authPage() { return Site.page === 'signin' || Site.page === 'signup'; },
+    authPage() { return Site.page === 'signin' || Site.page === 'signup' || Site.page === 'desktop'; },
     needed() { return this.authPage() || this.hint() || !!Consent.pendingRaw(); },
     script(src, attrs) {
       return new Promise((res, rej) => {
@@ -163,7 +213,7 @@
     options() {
       return { appearance: this.appearance(), localization: this.localization(), telemetry: false,
         signInUrl: pageUrl('anmelden.html'), signUpUrl: pageUrl('registrieren.html'),
-        signInFallbackRedirectUrl: pageUrl('index.html'), signUpFallbackRedirectUrl: pageUrl('index.html'), afterSignOutUrl: pageUrl('index.html') };
+        signInFallbackRedirectUrl: afterAuth(), signUpFallbackRedirectUrl: afterAuth(), afterSignOutUrl: pageUrl('index.html') };
     },
     load() {
       if (this.loadP) return this.loadP;
@@ -213,14 +263,14 @@
       } else wrap.appendChild(ini);
       return wrap;
     },
-    async signOut() {
-      try { if (this.clerk) await this.clerk.signOut({ redirectUrl: pageUrl('index.html') }); }
+    async signOut(to) {
+      try { if (this.clerk) await this.clerk.signOut({ redirectUrl: typeof to === 'string' && to ? to : pageUrl('index.html') }); }
       catch (e) { console.error('[Aetherfall] Abmelden fehlgeschlagen', e); Toast.show(t('auth.error'), 'err'); }
     },
     manage() { try { if (this.clerk) this.clerk.openUserProfile(); } catch (e) { console.error(e); } },
     retry() { this.loadP = null; this.state = 'idle'; this.start(); },
     /* ---------- Darstellung ---------- */
-    render() { try { this.renderHeader(); this.renderHero(); this.renderSignIn(); this.renderSignUp(); } catch (e) { console.error('[Aetherfall] Anzeige der Anmeldung fehlgeschlagen', e); } },
+    render() { try { this.renderHeader(); this.renderHero(); this.renderSignIn(); this.renderSignUp(); this.renderDesktop(); } catch (e) { console.error('[Aetherfall] Anzeige der Anmeldung fehlgeschlagen', e); } },
     renderHeader() {
       const slot = $('#authSlot'); if (!slot) return;
       const u = this.user;
@@ -288,7 +338,7 @@
       if (this.user) { this.unmount('signIn', mount); return; }
       if (!this.mounted.signIn) {
         try {
-          this.clerk.mountSignIn(mount, { routing: 'hash', signUpUrl: pageUrl('registrieren.html'), fallbackRedirectUrl: pageUrl('index.html'), transferable: false });
+          this.clerk.mountSignIn(mount, { routing: 'hash', signUpUrl: pageUrl('registrieren.html'), fallbackRedirectUrl: afterAuth(), transferable: false });
           this.mounted.signIn = true;
         } catch (e) { console.error('[Aetherfall] SignIn', e); this.state = 'error'; this.renderSignIn(); }
       }
@@ -307,11 +357,39 @@
       if (!this.mounted.signUp) {
         const p = Consent.pending();
         try {
-          this.clerk.mountSignUp(mount, { routing: 'hash', signInUrl: pageUrl('anmelden.html'), fallbackRedirectUrl: pageUrl('index.html'),
+          this.clerk.mountSignUp(mount, { routing: 'hash', signInUrl: pageUrl('anmelden.html'), fallbackRedirectUrl: afterAuth(),
             unsafeMetadata: { consent: { terms: p.terms_version, privacy: p.privacy_version, text: p.text_version, consentText: p.consent_text, age: true, minAge: p.min_age, lang: p.lang, at: p.client_at } } });
           this.mounted.signUp = true;
         } catch (e) { console.error('[Aetherfall] SignUp', e); this.state = 'error'; this.renderSignUp(); }
       }
+    },
+    // Seite der Desktop-Version: abgemeldet → Anmeldeformular; angemeldet → Übergabe mit einem Klick bestätigen
+    renderDesktop() {
+      if (Site.page !== 'desktop') return;
+      const st = $('#authStatus'), mount = $('#clerkMount'), box = $('#desktopBox'), bad = $('#desktopInvalid'), req = Desktop.request();
+      if (bad) bad.hidden = !!req;
+      if (!req) { this.unmount('signIn', mount); if (box) box.hidden = true; if (st) { st.className = 'authStatus'; st.innerHTML = ''; } return; }
+      if (!this.pageState(st)) { if (box) box.hidden = true; return; }
+      const u = this.user;
+      if (box) box.hidden = !u;
+      if (!u) {
+        if (!this.mounted.signIn) {
+          try {
+            this.clerk.mountSignIn(mount, { routing: 'hash', signUpUrl: pageUrl('registrieren.html'), fallbackRedirectUrl: pageUrl(DESKTOP_PAGE), transferable: false });
+            this.mounted.signIn = true;
+          } catch (e) { console.error('[Aetherfall] SignIn', e); this.state = 'error'; this.renderDesktop(); }
+        }
+        return;
+      }
+      this.unmount('signIn', mount);
+      if (!box) return;
+      const a = box.querySelector('[data-user-avatar]'); if (a) { a.innerHTML = ''; a.appendChild(this.avatar(u)); }
+      const n = box.querySelector('[data-user-text]'); if (n) n.textContent = t('signin.already', { name: this.name(u) });
+      const go = box.querySelector('[data-handover]'), other = box.querySelector('[data-other]'), err = $('#desktopErr');
+      if (go) { go.disabled = Desktop.busy; go.onclick = () => Desktop.handover(); }
+      if (other) { other.disabled = Desktop.busy; other.onclick = () => this.signOut(pageUrl(DESKTOP_PAGE)); }
+      if (err) err.textContent = Desktop.error ? t(Desktop.error) : '';
+      if (Desktop.busy) this.status(st, 'desktop.busy', 'busy');
     },
     unmount(which, node) {
       if (!this.mounted[which] || !this.clerk || !node) return;
@@ -343,6 +421,7 @@
       if (I18N.lang === 'de' && !window.CLERK_DE_DE) this.loadDe().then(go); else go();
     },
     init() {
+      Desktop.take();
       this.bindConsent();
       I18N.onChange(() => { this.render(); this.relocalize(); });
       this.start();
@@ -350,6 +429,7 @@
   };
   window.SiteAuth = SiteAuth;
   window.SiteConsent = Consent;
+  window.SiteDesktop = Desktop;
   const go = () => { try { SiteAuth.init(); } catch (e) { console.error('[Aetherfall] Anmeldung nicht gestartet', e); } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else go();
 })();
