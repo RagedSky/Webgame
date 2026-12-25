@@ -30,9 +30,12 @@ selbst bleibt unverändert – `play/index.html` wird beim Bauen nur kopiert.
   den mitgelieferten Dateien, alles andere (Clerk, Supabase) geht normal ins Netz. Dadurch gilt dieselbe Herkunft wie im Browser, und
   der Clerk-Produktionsschlüssel funktioniert ohne Änderung im Clerk-Dashboard. Die Antworten tragen dieselbe
   Content-Security-Policy wie auf dem Server (aus der `.htaccess` übernommen).
+- **Google-Anmeldung:** Google lässt die Anmeldung nur in einem normalen Browser zu, nicht in einem Programmfenster. Die
+  Desktop-Version fängt den Wechsel zu Google ab, zeigt einen Hinweis und kehrt zum Spiel zurück. Anmelden geht dort mit E-Mail und
+  Passwort; wer sein Konto bisher nur über Google nutzt, legt vorher auf der Website in der Kontoverwaltung ein Passwort fest.
 - **Eigener Speicher:** Einstellungen und Gast-Spielstände liegen unter `%APPDATA%\Aetherfall Dungeons` – getrennt vom Browser. Wer
   sich anmeldet, hat über die Cloud überall dieselben Spielstände. Eine Deinstallation löscht diesen Ordner nicht.
-- **Fenster:** `F11` oder `Alt+Enter` Vollbild, `F5` neu laden; Größe und Vollbild werden gemerkt. Links zur Website (Impressum,
+- **Fenster:** `F11` oder `Alt+Enter` Vollbild, `F5` lädt das Spiel neu; Größe und Vollbild werden gemerkt. Links zur Website (Impressum,
   Datenschutz, Kontakt …) öffnen im Standardbrowser.
 - **Nicht signiert:** Ohne Code-Signing-Zertifikat warnt Windows SmartScreen beim ersten Start („Weitere Informationen“ ›
   „Trotzdem ausführen“).

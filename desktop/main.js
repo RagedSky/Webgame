@@ -9,7 +9,7 @@
    Online-Konten, Cloud-Spielstände und Mehrspieler funktionieren, ohne dass im Spiel etwas angepasst werden muss.
    Ohne Internet bleibt der Gastmodus mit lokalem Speicher.
    =========================================================================== */
-const { app, BrowserWindow, Menu, shell, session } = require('electron');
+const { app, BrowserWindow, Menu, shell, session, dialog } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -82,6 +82,33 @@ function saveState(win) {
 
 const isHttp = url => /^https?:\/\//i.test(url);
 
+/* ---------- Google-Anmeldung ---------- */
+// Google lässt die Anmeldung nur in einem normalen Browser zu, nicht in einem Programmfenster („Dieser Browser oder diese App
+// ist unter Umständen nicht sicher“). Statt auf dieser Fehlerseite zu landen: Hinweis zeigen und zum Spiel zurückkehren.
+const isGoogleSignIn = url => { try { return new URL(url).hostname === 'accounts.google.com'; } catch { return false; } };
+const GOOGLE_NOTE = {
+  de: { message: 'Google-Anmeldung hier nicht möglich',
+    detail: 'Google erlaubt die Anmeldung nur in einem normalen Browser, nicht in einem Programmfenster.\n\nMelde dich in der Desktop-Version bitte mit E-Mail und Passwort an. Läuft dein Konto bisher nur über Google, lege zuerst auf der Website in der Kontoverwaltung ein Passwort fest.',
+    ok: 'OK', site: 'Website öffnen' },
+  en: { message: 'Google sign-in is not available here',
+    detail: 'Google only allows signing in from a regular browser, not from inside an app window.\n\nPlease sign in with email and password in the desktop version. If your account only uses Google so far, set a password first in the account settings on the website.',
+    ok: 'OK', site: 'Open website' },
+};
+let googleNoteOpen = false;
+async function googleBlocked(wc) {
+  if (googleNoteOpen) return;
+  googleNoteOpen = true;
+  try {
+    let lang = 'en';
+    try { lang = await wc.executeJavaScript('document.documentElement.lang'); } catch { /* Seite gerade nicht erreichbar */ }
+    const T = GOOGLE_NOTE[lang === 'de' ? 'de' : 'en'];
+    const r = await dialog.showMessageBox(win, { type: 'info', title: TITLE, message: T.message, detail: T.detail, buttons: [T.ok, T.site], defaultId: 0, cancelId: 0, noLink: true });
+    if (r.response === 1) shell.openExternal(SITE_URL.href + '?lang=' + (lang === 'de' ? 'de' : 'en'));
+    if (win && !win.isDestroyed()) await wc.loadURL(GAME_URL); // Anmeldebildschirm des Spiels neu aufbauen
+  } catch (e) { console.error('[desktop] Hinweis zur Google-Anmeldung:', e && e.message); }
+  googleNoteOpen = false;
+}
+
 let win = null;
 async function createWindow() {
   const st = smokeFile === null ? loadState() : {};
@@ -105,10 +132,12 @@ async function createWindow() {
   // Links in einem neuen Fenster (Impressum, Datenschutz, Kontakt …) im Standardbrowser öffnen
   wc.setWindowOpenHandler(({ url }) => { if (isHttp(url)) shell.openExternal(url); return { action: 'deny' }; });
   // Die Website selbst (alles unter der öffentlichen Adresse außerhalb des Spiels) gehört in den Browser, nicht ins Spielfenster.
-  // Fremde Adressen bleiben erlaubt: die Google-Anmeldung über Clerk leitet im Fenster weiter und kehrt zum Spiel zurück.
+  // Andere fremde Adressen bleiben erlaubt (Weiterleitungen des Anmeldedienstes kehren von selbst zum Spiel zurück).
   wc.on('will-navigate', (e, url) => {
-    if (url.startsWith(SITE_URL.href) && !url.startsWith(GAME_URL)) { e.preventDefault(); shell.openExternal(url); }
+    if (isGoogleSignIn(url)) { e.preventDefault(); googleBlocked(wc); }
+    else if (url.startsWith(SITE_URL.href) && !url.startsWith(GAME_URL)) { e.preventDefault(); shell.openExternal(url); }
   });
+  wc.on('will-redirect', (e, url) => { if (isGoogleSignIn(url)) { e.preventDefault(); googleBlocked(wc); } });
   wc.on('will-prevent-unload', e => e.preventDefault()); // Schließen nie durch die Seite blockieren lassen
   wc.on('page-title-updated', e => e.preventDefault());  // Fenstertitel bleibt der Spielname
 
@@ -117,7 +146,8 @@ async function createWindow() {
     if (input.type !== 'keyDown' || input.isAutoRepeat) return;
     const none = !input.control && !input.alt && !input.shift && !input.meta;
     if ((input.key === 'F11' && none) || (input.key === 'Enter' && input.alt && !input.control)) { e.preventDefault(); win.setFullScreen(!win.isFullScreen()); }
-    else if (input.key === 'F5' && !input.alt && !input.meta) { e.preventDefault(); wc.reload(); }
+    // F5 lädt das Spiel neu – auch wenn das Fenster auf einer fremden Seite hängen geblieben ist
+    else if (input.key === 'F5' && !input.alt && !input.meta) { e.preventDefault(); if (wc.getURL().startsWith(GAME_URL)) wc.reload(); else wc.loadURL(GAME_URL).catch(() => {}); }
   });
 
   win.on('close', () => { closing = true; if (smokeFile === null) saveState(win); });
