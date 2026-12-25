@@ -30,9 +30,12 @@ selbst bleibt unverändert – `play/index.html` wird beim Bauen nur kopiert.
   den mitgelieferten Dateien, alles andere (Clerk, Supabase) geht normal ins Netz. Dadurch gilt dieselbe Herkunft wie im Browser, und
   der Clerk-Produktionsschlüssel funktioniert ohne Änderung im Clerk-Dashboard. Die Antworten tragen dieselbe
   Content-Security-Policy wie auf dem Server (aus der `.htaccess` übernommen).
-- **Google-Anmeldung:** Google lässt die Anmeldung nur in einem normalen Browser zu, nicht in einem Programmfenster. Die
-  Desktop-Version fängt den Wechsel zu Google ab, zeigt einen Hinweis und kehrt zum Spiel zurück. Anmelden geht dort mit E-Mail und
-  Passwort; wer sein Konto bisher nur über Google nutzt, legt vorher auf der Website in der Kontoverwaltung ein Passwort fest.
+- **Google-Anmeldung über den Browser:** Google lässt die Anmeldung nur in einem normalen Browser zu, nicht in einem Programmfenster.
+  Ein Klick auf „Mit Google anmelden“ öffnet deshalb die Website im Standardbrowser
+  ([`desktop-anmeldung.html`](desktop-anmeldung.html)); dort meldet man sich an und bestätigt „In der Desktop-Version anmelden“. Die
+  Anmeldung wird an das Programm übergeben, das Spiel startet angemeldet neu. Ablauf und Voraussetzungen:
+  [Anmeldung über den Browser](#anmeldung-über-den-browser-desktop-version). E-Mail und Passwort funktionieren weiterhin direkt im
+  Programm.
 - **Eigener Speicher:** Einstellungen und Gast-Spielstände liegen unter `%APPDATA%\Aetherfall Dungeons` – getrennt vom Browser. Wer
   sich anmeldet, hat über die Cloud überall dieselben Spielstände. Eine Deinstallation löscht diesen Ordner nicht.
 - **Fenster:** `F11` oder `Alt+Enter` Vollbild, `F5` lädt das Spiel neu; Größe und Vollbild werden gemerkt. Links zur Website (Impressum,
@@ -55,10 +58,32 @@ npm start            # Desktop-Version direkt starten, ohne zu bauen
 
 | Datei | Aufgabe |
 |---|---|
-| `desktop/main.js` | Fenster, lokale Auslieferung des Spiels unter der öffentlichen Adresse, Tasten, externe Links, Starttest (`--smoke-test=<Datei>`) |
+| `desktop/main.js` | Fenster, lokale Auslieferung des Spiels unter der öffentlichen Adresse, Tasten, externe Links, Anmeldung über den Browser, Starttest (`--smoke-test=<Datei>`) |
 | `desktop/scripts/prepare.js` | kopiert `play/` und `assets/fonts/` nach `desktop/game/`, liest Adresse, Version und CSP aus den bestehenden Dateien |
 | `desktop/scripts/build.js` | baut mit electron-builder nach `desktop/dist/` (Symbol: `assets/img/icon-512.png`) |
 | `desktop/build/splash.bmp` | Startbild der portablen .exe (aus `assets/img/og-image.png`) |
+
+#### Anmeldung über den Browser (Desktop-Version)
+
+1. Das Programm fängt den Wechsel zu `accounts.google.com` ab, lauscht auf `http://127.0.0.1:<zufälliger Port>` und öffnet
+   `desktop-anmeldung.html?port=…&state=…` im Standardbrowser (`state` = zufällige Kennung dieses Versuchs, gültig 10 Minuten).
+2. Auf der Seite meldet man sich wie gewohnt an (auch mit Google). Angemeldet zeigt sie das Konto und den Knopf „In der
+   Desktop-Version anmelden“ – ohne diesen Klick passiert nichts.
+3. Die Seite ruft die Supabase Edge Function [`desktop-login`](supabase/functions/desktop-login/index.ts) auf. Sie prüft das
+   Clerk-Session-Token wie `delete-account` und lässt Clerk ein **Einmal-Ticket** für genau dieses Konto ausstellen (gültig 120
+   Sekunden, nur einmal einlösbar; der Clerk Secret Key bleibt auf dem Server).
+4. Die Seite leitet den Browser auf `http://127.0.0.1:<Port>/?state=…&ticket=…` weiter – ausschließlich an diese Adresse. Das Programm
+   prüft die Kennung, löst das Ticket bei Clerk ein (`signIn.create({ strategy: 'ticket' })`) und lädt das Spiel neu.
+
+**Voraussetzungen:** die Website mit `desktop-anmeldung.html`, `assets/js/auth.js` und `assets/js/lang-site.js` in der aktuellen
+Fassung hochladen und die Function bereitstellen (gleiche Secrets wie `delete-account`, es ist nichts Neues einzutragen):
+
+```bash
+supabase functions deploy desktop-login --no-verify-jwt     # Clerk-Token wird in der Funktion selbst geprüft
+```
+
+Solange die Seite auf der Website fehlt, zeigt das Programm stattdessen einen Hinweis (Anmeldung mit E-Mail und Passwort). Fehlt nur
+die Function, meldet die Seite, dass die Übergabe nicht geklappt hat.
 
 Zieht die Website um (`SITE_URL`), übernimmt der nächste Build die neue Adresse automatisch. `desktop/` und `.github/` gehören nicht auf
 den Webspace.
@@ -77,6 +102,7 @@ dungeons/                      Ordner auf dem Webspace (public_html/dungeons/ = 
 ├── index.html                 Startseite (Hero, Features, Galerie, Trailer, Story, FAQ, Neuigkeiten)
 ├── anmelden.html              Anmeldung (Clerk SignIn inkl. „Passwort vergessen“)
 ├── registrieren.html          Registrierung (Pflicht-Zustimmung + Clerk SignUp)
+├── desktop-anmeldung.html     Anmeldung im Browser an die Desktop-Version übergeben (von der .exe geöffnet)
 ├── impressum.html             Impressum            ┐
 ├── datenschutz.html           Datenschutzerklärung │ Entwürfe, Texte in assets/js/lang-legal.js
 ├── agb.html                   Nutzungsbedingungen  │ (Deutsch + Englisch)
@@ -110,7 +136,8 @@ dungeons/                      Ordner auf dem Webspace (public_html/dungeons/ = 
     ├── multiplayer.sql        Mehrspieler (bestehend)
     ├── consents.sql           NEU: Zustimmungsnachweise
     ├── account.sql            NEU: Kontolöschung (nur service_role) + Aufbewahrung von Meldungen
-    └── functions/delete-account/index.ts   NEU: Edge Function „Konto und Daten löschen“
+    ├── functions/delete-account/index.ts   NEU: Edge Function „Konto und Daten löschen“
+    └── functions/desktop-login/index.ts    Edge Function: Anmeldung an die Desktop-Version übergeben (Einmal-Ticket)
 ```
 
 ### Zentrale Konfiguration (`assets/js/config.js`)
@@ -234,6 +261,9 @@ supabase secrets set ALLOWED_ORIGINS=https://aetherfallroe.com,https://www.aethe
 
 Ist die Funktion nicht erreichbar, zeigt das Spiel einen Kontaktweg (Kontaktseite, E-Mail mit Konto-ID).
 
+Die zweite Function, `desktop-login` (Anmeldung an die Desktop-Version übergeben), nutzt dieselben Secrets – siehe
+[Anmeldung über den Browser](#anmeldung-über-den-browser-desktop-version).
+
 ### Rechtliches im Spiel (minimale, markierte Änderungen)
 
 Alle Änderungen am Spiel sind mit `LANDING-ANBINDUNG` markiert; die Logik steckt in einem eigenen Abschnitt (`SiteLink`). Im Einzelnen:
@@ -270,7 +300,7 @@ lokale Kopien des Kontos entfernen, abmelden (ohne erneuten Cloud-Abgleich).
 
 **iFastNet (Premium, cPanel, Apache)** – die Website liegt im Ordner `public_html/dungeons/`:
 
-1. Hochladen (cPanel › *Dateimanager* oder FTP): `index.html`, `anmelden.html`, `registrieren.html`, `impressum.html`,
+1. Hochladen (cPanel › *Dateimanager* oder FTP): `index.html`, `anmelden.html`, `registrieren.html`, `desktop-anmeldung.html`, `impressum.html`,
    `datenschutz.html`, `agb.html`, `widerruf.html`, `kontakt.html`, `404.html`, `favicon.ico`, `sitemap.xml`, `site.webmanifest`,
    `.htaccess` sowie die Ordner `assets/` und `play/` nach `public_html/dungeons/`. **Nicht** hochladen: `supabase/`, `desktop/`,
    `.github/`, `README.md`, `.git` (die `.htaccess` sperrt sie zusätzlich). Dateien mit Punkt (`.htaccess`) im Dateimanager über *Einstellungen › Versteckte

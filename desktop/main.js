@@ -9,8 +9,10 @@
    Online-Konten, Cloud-Spielstände und Mehrspieler funktionieren, ohne dass im Spiel etwas angepasst werden muss.
    Ohne Internet bleibt der Gastmodus mit lokalem Speicher.
    =========================================================================== */
-const { app, BrowserWindow, Menu, shell, session, dialog } = require('electron');
+const { app, BrowserWindow, Menu, shell, session, dialog, net } = require('electron');
+const crypto = require('crypto');
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 
 const ROOT = path.join(__dirname, 'game');
@@ -82,31 +84,133 @@ function saveState(win) {
 
 const isHttp = url => /^https?:\/\//i.test(url);
 
-/* ---------- Google-Anmeldung ---------- */
-// Google lässt die Anmeldung nur in einem normalen Browser zu, nicht in einem Programmfenster („Dieser Browser oder diese App
-// ist unter Umständen nicht sicher“). Statt auf dieser Fehlerseite zu landen: Hinweis zeigen und zum Spiel zurückkehren.
+/* ---------- Google-Anmeldung über den Browser ----------
+   Google lässt die Anmeldung nur in einem normalen Browser zu, nicht in einem Programmfenster („Dieser Browser oder diese
+   App ist unter Umständen nicht sicher“). Der Wechsel zu Google wird deshalb abgefangen:
+     1. Das Programm lauscht auf http://127.0.0.1:<zufälliger Port> und öffnet die Website im Standardbrowser
+        (desktop-anmeldung.html?port=…&state=…, state = zufällige Kennung dieses Versuchs).
+     2. Dort meldet man sich an und bestätigt die Übergabe; die Website holt ein Einmal-Ticket (Edge Function
+        „desktop-login“) und leitet den Browser auf http://127.0.0.1:<Port>/?state=…&ticket=… weiter.
+     3. Stimmt die Kennung, löst das Spiel das Ticket bei Clerk ein (Strategie „ticket“) und startet angemeldet neu.
+   Fehlt die Seite auf der Website noch (ältere Fassung), erscheint stattdessen ein Hinweis auf E-Mail und Passwort. */
+const DESKTOP_PAGE = 'desktop-anmeldung.html';
+const LOGIN_MINUTES = 10;
 const isGoogleSignIn = url => { try { return new URL(url).hostname === 'accounts.google.com'; } catch { return false; } };
-const GOOGLE_NOTE = {
-  de: { message: 'Google-Anmeldung hier nicht möglich',
-    detail: 'Google erlaubt die Anmeldung nur in einem normalen Browser, nicht in einem Programmfenster.\n\nMelde dich in der Desktop-Version bitte mit E-Mail und Passwort an. Läuft dein Konto bisher nur über Google, lege zuerst auf der Website in der Kontoverwaltung ein Passwort fest.',
-    ok: 'OK', site: 'Website öffnen' },
-  en: { message: 'Google sign-in is not available here',
-    detail: 'Google only allows signing in from a regular browser, not from inside an app window.\n\nPlease sign in with email and password in the desktop version. If your account only uses Google so far, set a password first in the account settings on the website.',
-    ok: 'OK', site: 'Open website' },
+const TEXT = {
+  de: {
+    noteTitle: 'Google-Anmeldung hier nicht möglich',
+    note: 'Google erlaubt die Anmeldung nur in einem normalen Browser, nicht in einem Programmfenster.\n\nMelde dich in der Desktop-Version bitte mit E-Mail und Passwort an. Läuft dein Konto bisher nur über Google, lege zuerst auf der Website in der Kontoverwaltung ein Passwort fest.',
+    ok: 'OK', site: 'Website öffnen',
+    waitTitle: 'Anmeldung im Browser',
+    wait: 'Dein Browser wurde geöffnet. Melde dich dort an und bestätige „In der Desktop-Version anmelden“.\n\nDieses Fenster schließt sich danach von selbst.',
+    cancel: 'Abbrechen', again: 'Browser erneut öffnen',
+    failTitle: 'Anmeldung nicht übernommen',
+    fail: 'Die Anmeldung aus dem Browser konnte nicht übernommen werden. Bitte versuche es noch einmal.',
+    doneTitle: 'Anmeldung übergeben', done: 'Du kannst diesen Tab schließen und zum Spiel zurückkehren.',
+    badTitle: 'Anmeldung nicht möglich', bad: 'Diese Anmeldung gehört nicht zum laufenden Versuch der Desktop-Version. Starte die Anmeldung dort bitte noch einmal.',
+  },
+  en: {
+    noteTitle: 'Google sign-in is not available here',
+    note: 'Google only allows signing in from a regular browser, not from inside an app window.\n\nPlease sign in with email and password in the desktop version. If your account only uses Google so far, set a password first in the account settings on the website.',
+    ok: 'OK', site: 'Open website',
+    waitTitle: 'Sign in with your browser',
+    wait: 'Your browser has been opened. Sign in there and confirm “Sign in to the desktop version”.\n\nThis window then closes by itself.',
+    cancel: 'Cancel', again: 'Open browser again',
+    failTitle: 'Sign-in not completed',
+    fail: 'The sign-in from the browser could not be completed. Please try again.',
+    doneTitle: 'Sign-in handed over', done: 'You can close this tab and return to the game.',
+    badTitle: 'Sign-in not possible', bad: 'This sign-in does not belong to the current attempt of the desktop version. Please start the sign-in there again.',
+  },
 };
-let googleNoteOpen = false;
-async function googleBlocked(wc) {
-  if (googleNoteOpen) return;
-  googleNoteOpen = true;
+const pageHtml = (lang, title, text) => `<!DOCTYPE html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title} – ${TITLE}</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0d0907;color:#f3e4c4;font:18px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}main{max-width:32em;margin:24px;padding:28px 26px;background:#22170f;border:2px solid #6e4c2c}h1{margin:0 0 12px;font-size:1.3em;color:#ffcf5a}p{margin:0}</style></head><body><main><h1>${title}</h1><p>${text}</p></main></body></html>`;
+
+// Ist die Übergabe-Seite auf der Website schon vorhanden?
+async function loginPageAvailable() {
+  try {
+    const r = await net.fetch(SITE_URL.href + DESKTOP_PAGE, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    return r.ok && (await r.text()).includes('data-page="desktop"');
+  } catch { return false; }
+}
+
+// Ticket im Spiel einlösen: Clerk meldet das Konto an, danach startet das Spiel neu
+async function redeemTicket(wc, ticket) {
+  const code = `(async ticket => {
+    for (let i = 0; i < 40 && !(window.Clerk && window.Clerk.client); i++) await new Promise(r => setTimeout(r, 250));
+    const c = window.Clerk; if (!c || !c.client) return { error: 'clerk_unavailable' };
+    try {
+      const r = await c.client.signIn.create({ strategy: 'ticket', ticket });
+      if (r.status !== 'complete' || !r.createdSessionId) return { error: 'status_' + r.status };
+      await c.setActive({ session: r.createdSessionId });
+      return { ok: true };
+    } catch (e) { const x = e && e.errors && e.errors[0]; return { error: String((x && (x.code || x.message)) || (e && e.message) || e).slice(0, 200) }; }
+  })(${JSON.stringify(ticket)})`;
+  try { return await wc.executeJavaScript(code, true); } catch (e) { return { error: String(e && e.message || e).slice(0, 200) }; }
+}
+
+let loginRunning = false;
+async function browserLogin(wc) {
+  if (loginRunning) return;
+  loginRunning = true;
+  let server = null, timer = null;
   try {
     let lang = 'en';
-    try { lang = await wc.executeJavaScript('document.documentElement.lang'); } catch { /* Seite gerade nicht erreichbar */ }
-    const T = GOOGLE_NOTE[lang === 'de' ? 'de' : 'en'];
-    const r = await dialog.showMessageBox(win, { type: 'info', title: TITLE, message: T.message, detail: T.detail, buttons: [T.ok, T.site], defaultId: 0, cancelId: 0, noLink: true });
-    if (r.response === 1) shell.openExternal(SITE_URL.href + '?lang=' + (lang === 'de' ? 'de' : 'en'));
-    if (win && !win.isDestroyed()) await wc.loadURL(GAME_URL); // Anmeldebildschirm des Spiels neu aufbauen
-  } catch (e) { console.error('[desktop] Hinweis zur Google-Anmeldung:', e && e.message); }
-  googleNoteOpen = false;
+    try { lang = (await wc.executeJavaScript('document.documentElement.lang')) === 'de' ? 'de' : 'en'; } catch { /* Seite gerade nicht erreichbar */ }
+    const T = TEXT[lang];
+
+    if (!(await loginPageAvailable())) {
+      const r = await dialog.showMessageBox(win, { type: 'info', title: TITLE, message: T.noteTitle, detail: T.note, buttons: [T.ok, T.site], defaultId: 0, cancelId: 0, noLink: true });
+      if (r.response === 1) shell.openExternal(SITE_URL.href + '?lang=' + lang);
+      return;
+    }
+
+    const state = crypto.randomBytes(24).toString('base64url');
+    const abort = new AbortController();
+    let ticket = null;
+    server = http.createServer((req, res) => {
+      const send = (status, title, text, l) => { res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'" }); res.end(pageHtml(l, title, text)); };
+      let u; try { u = new URL(req.url, 'http://127.0.0.1'); } catch { res.writeHead(400); res.end(); return; }
+      const l = u.searchParams.get('lang') === 'de' ? 'de' : u.searchParams.get('lang') === 'en' ? 'en' : lang, L = TEXT[l];
+      // nur dieser Rechner, nur unter 127.0.0.1:<Port> angesprochen, nur GET
+      if (req.method !== 'GET' || req.headers.host !== '127.0.0.1:' + server.address().port) { res.writeHead(400); res.end(); return; }
+      if (u.pathname === '/fertig') { send(200, L.doneTitle, L.done, l); return; }
+      if (u.pathname !== '/') { res.writeHead(404); res.end(); return; }
+      const got = Buffer.from(u.searchParams.get('state') || ''), want = Buffer.from(state), t = u.searchParams.get('ticket') || '';
+      if (ticket || got.length !== want.length || !crypto.timingSafeEqual(got, want) || !/^\S{16,4096}$/.test(t)) { send(400, L.badTitle, L.bad, l); return; }
+      ticket = t;
+      // Weiterleiten, damit das Ticket nicht in der Adresszeile stehen bleibt
+      res.writeHead(303, { Location: '/fertig?lang=' + l, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); res.end();
+      abort.abort();
+    });
+    await new Promise((res, rej) => { server.once('error', rej); server.listen(0, '127.0.0.1', res); });
+    const url = SITE_URL.href + DESKTOP_PAGE + '?port=' + server.address().port + '&state=' + state + '&lang=' + lang;
+    timer = setTimeout(() => abort.abort(), LOGIN_MINUTES * 60000);
+
+    shell.openExternal(url);
+    // Hinweis bleibt offen, bis das Ticket da ist, abgebrochen wird oder die Zeit abläuft
+    while (!abort.signal.aborted) {
+      const r = await dialog.showMessageBox(win, { type: 'info', title: TITLE, message: T.waitTitle, detail: T.wait, buttons: [T.cancel, T.again], defaultId: 1, cancelId: 0, noLink: true, signal: abort.signal });
+      if (abort.signal.aborted) break;
+      if (r.response === 1) shell.openExternal(url); else break;
+    }
+    if (!ticket || !win || win.isDestroyed()) return;
+
+    if (win.isMinimized()) win.restore();
+    win.focus();
+    const r = await redeemTicket(wc, ticket);
+    if (!r || !r.ok) {
+      console.error('[desktop] Ticket nicht eingelöst:', r && r.error);
+      if (win && !win.isDestroyed()) await dialog.showMessageBox(win, { type: 'warning', title: TITLE, message: T.failTitle, detail: T.fail, buttons: [T.ok], noLink: true });
+    }
+  } catch (e) {
+    console.error('[desktop] Anmeldung über den Browser:', e && e.message);
+  } finally {
+    clearTimeout(timer);
+    if (server) setTimeout(() => server.close(), 3000).unref(); // die Abschlussseite noch ausliefern, dann schließen
+    loginRunning = false;
+    // Spiel neu laden: angemeldet weiter – oder der Anmeldebildschirm wird neu aufgebaut
+    if (win && !win.isDestroyed()) wc.loadURL(GAME_URL).catch(() => {});
+  }
 }
 
 let win = null;
@@ -134,10 +238,10 @@ async function createWindow() {
   // Die Website selbst (alles unter der öffentlichen Adresse außerhalb des Spiels) gehört in den Browser, nicht ins Spielfenster.
   // Andere fremde Adressen bleiben erlaubt (Weiterleitungen des Anmeldedienstes kehren von selbst zum Spiel zurück).
   wc.on('will-navigate', (e, url) => {
-    if (isGoogleSignIn(url)) { e.preventDefault(); googleBlocked(wc); }
+    if (isGoogleSignIn(url)) { e.preventDefault(); browserLogin(wc); }
     else if (url.startsWith(SITE_URL.href) && !url.startsWith(GAME_URL)) { e.preventDefault(); shell.openExternal(url); }
   });
-  wc.on('will-redirect', (e, url) => { if (isGoogleSignIn(url)) { e.preventDefault(); googleBlocked(wc); } });
+  wc.on('will-redirect', (e, url) => { if (isGoogleSignIn(url)) { e.preventDefault(); browserLogin(wc); } });
   wc.on('will-prevent-unload', e => e.preventDefault()); // Schließen nie durch die Seite blockieren lassen
   wc.on('page-title-updated', e => e.preventDefault());  // Fenstertitel bleibt der Spielname
 
